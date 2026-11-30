@@ -1084,6 +1084,71 @@ suite('Interpreter Selection - applyInitialEnvironmentSelection', () => {
         );
     });
 
+    test('should not warn when the locator cannot resolve defaultInterpreterPath but auto-discovery selects that interpreter (issue #1925)', async () => {
+        // Scenario from issue #1925: the native locator is still starting (its `configure`
+        // request timed out), so resolving a valid defaultInterpreterPath fails. Auto-discovery
+        // then selects the same workspace venv, so the warning would be a false positive.
+        const workspaceFolder = { uri: testUri, name: 'test', index: 0 } as WorkspaceFolder;
+        sandbox.stub(workspaceApis, 'getWorkspaceFolders').returns([workspaceFolder]);
+        sandbox.stub(workspaceApis, 'getWorkspaceFolder').returns(workspaceFolder);
+        sandbox.stub(workspaceApis, 'getConfiguration').returns(createMockConfig([]) as WorkspaceConfiguration);
+        sandbox.stub(helpers, 'getUserConfiguredSetting').callsFake((section: string, key: string) => {
+            if (section === 'python' && key === 'defaultInterpreterPath') {
+                return '${workspaceFolder}/.venv/bin/python';
+            }
+            return undefined;
+        });
+        mockNativeFinder.resolve.rejects(new Error("Request 'configure' timed out after 30000ms"));
+
+        const showWarnStub = sandbox.stub(windowApis, 'showWarningMessage').resolves(undefined);
+
+        await applyInitialEnvironmentSelection(
+            mockEnvManagers as unknown as EnvironmentManagers,
+            mockProjectManager as unknown as PythonProjectManager,
+            mockNativeFinder as unknown as NativePythonFinder,
+            mockApi as unknown as PythonEnvironmentApi,
+        );
+
+        assert.strictEqual(
+            mockEnvManagers.setEnvironment.firstCall.args[1],
+            mockVenvEnv,
+            'auto-discovery should select the workspace venv',
+        );
+        assert.ok(
+            showWarnStub.notCalled,
+            'showWarningMessage should not be called when the selected interpreter is the configured one',
+        );
+    });
+
+    test('should still warn when defaultInterpreterPath cannot be resolved and auto-discovery selects a different interpreter', async () => {
+        const workspaceFolder = { uri: testUri, name: 'test', index: 0 } as WorkspaceFolder;
+        sandbox.stub(workspaceApis, 'getWorkspaceFolders').returns([workspaceFolder]);
+        sandbox.stub(workspaceApis, 'getWorkspaceFolder').returns(workspaceFolder);
+        sandbox.stub(workspaceApis, 'getConfiguration').returns(createMockConfig([]) as WorkspaceConfiguration);
+        sandbox.stub(helpers, 'getUserConfiguredSetting').callsFake((section: string, key: string) => {
+            if (section === 'python' && key === 'defaultInterpreterPath') {
+                return '${workspaceFolder}/other-env/bin/python';
+            }
+            return undefined;
+        });
+        mockNativeFinder.resolve.rejects(new Error('Not found'));
+
+        const showWarnStub = sandbox.stub(windowApis, 'showWarningMessage').resolves(undefined);
+
+        await applyInitialEnvironmentSelection(
+            mockEnvManagers as unknown as EnvironmentManagers,
+            mockProjectManager as unknown as PythonProjectManager,
+            mockNativeFinder as unknown as NativePythonFinder,
+            mockApi as unknown as PythonEnvironmentApi,
+        );
+
+        assert.ok(showWarnStub.calledOnce, 'showWarningMessage should be called for an unresolvable path');
+        assert.ok(
+            (showWarnStub.firstCall.args[0] as string).includes('${workspaceFolder}/other-env/bin/python'),
+            'Warning message should include the configured path',
+        );
+    });
+
     test('should catch and continue when workspace folder resolution throws', async () => {
         // When manager.get() throws for a folder, the error should be caught
         // and the function should still complete (falling through to awaited global scope).

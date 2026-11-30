@@ -116,6 +116,7 @@ async function resolvePriorityChainCore(
     }
 
     // PRIORITY 3: User-configured python.defaultInterpreterPath
+    let unresolvedInterpreterPath: string | undefined;
     const userInterpreterPath = getUserConfiguredSetting<string>('python', 'defaultInterpreterPath', scope);
     if (userInterpreterPath === DEFAULT_INTERPRETER_PATH_SETTING) {
         traceVerbose(
@@ -159,6 +160,7 @@ async function resolvePriorityChainCore(
                 configuredValue: userInterpreterPath,
             };
             errors.push(error);
+            unresolvedInterpreterPath = absoluteInterpreterPath;
             traceWarn(
                 `${logPrefix} defaultInterpreterPath '${userInterpreterPath}' unresolvable, falling back to auto-discovery`,
             );
@@ -167,7 +169,28 @@ async function resolvePriorityChainCore(
 
     // PRIORITY 4: Auto-discovery (no user-configured settings matched)
     const autoDiscoverResult = await autoDiscoverEnvironment(scope, envManagers);
+
+    // The configured path can fail to resolve merely because the native locator is not ready yet. If
+    // auto-discovery selected that same interpreter, the user got what they configured: drop the warning.
+    const discoveredExecutable = autoDiscoverResult.environment?.execInfo?.run?.executable;
+    if (
+        unresolvedInterpreterPath &&
+        discoveredExecutable &&
+        isSameInterpreterPath(unresolvedInterpreterPath, discoveredExecutable)
+    ) {
+        traceVerbose(
+            `${logPrefix} auto-discovery selected the configured defaultInterpreterPath '${userInterpreterPath}', suppressing warning`,
+        );
+        return {
+            result: autoDiscoverResult,
+            errors: errors.filter((e) => !(e.setting === 'defaultInterpreterPath' && e.kind === 'pathCannotResolve')),
+        };
+    }
     return { result: autoDiscoverResult, errors };
+}
+
+function isSameInterpreterPath(a: string, b: string): boolean {
+    return normalizePath(path.resolve(a)) === normalizePath(path.resolve(b));
 }
 
 /**
